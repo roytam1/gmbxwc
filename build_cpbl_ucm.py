@@ -1,5 +1,6 @@
 import sys
 import struct
+import lz0_enc
 
 def parse_ucm(filename, is_gb18030):
     """Parses an ICU .ucm file into single-byte, multi-byte (2, 3, 4 bytes), and GB18030 linear maps."""
@@ -224,16 +225,17 @@ def build_blob(ucm_path, cp_num, style, defchar):
 def main():
     if len(sys.argv) < 7:
         print("ICU UCM to CPBL Code Page Converter Tool")
-        print("Usage: python build_cpbl_ucm.py <ucm_file> <output_file> -style [-bin|-c] <cp_id> <def_char>")
+        print("Usage: python build_cpbl_ucm.py <ucm_file> <output_file> -style [-bin|-c] <cp_id> <def_char> [-raw]")
         print("Styles:  -stateless  (Shift-JIS, Big5, EUC-JP, EUC-TW, etc.)")
         print("         -ebcdic     (IBM EBCDIC variants)")
         print("         -gb18030    (GB18030 range-compressed configuration)")
+        print("  -bin writes the packed blob (LZ0); add -raw for the plain blob, -c for a C array.")
         sys.exit(1)
     
     ucm_file, out_file, style, out_flag, cp_id, def_char = sys.argv[1], sys.argv[2], sys.argv[3].lower(), sys.argv[4].lower(), int(sys.argv[5]), int(sys.argv[6], 0)
     
     print(f"Reading and analyzing {ucm_file}...")
-    blob = build_blob(ucm_file, cp_id, style, def_char)
+    blob = bytes(build_blob(ucm_file, cp_id, style, def_char))
     
     if out_flag == "-c":
         with open(out_file, 'w', encoding='ascii') as f:
@@ -246,9 +248,14 @@ def main():
             f.write("\n};\n")
         print(f"Successfully generated C header file array: {out_file} ({len(blob)} bytes)")
     else:
+        raw = lz0_enc.raw_requested(sys.argv[7:])
+        if not raw:
+            blob, info = lz0_enc.pack_blob(blob)
+            print(f"packed {out_file}: {info['raw_size']} -> {len(blob)} bytes "
+                  f"({100.0 * len(blob) / info['raw_size']:.1f}%, stride {info['stride']})")
         with open(out_file, 'wb') as f: 
             f.write(blob)
-        print(f"Successfully generated raw binary file asset: {out_file} ({len(blob)} bytes)")
+        print(f"Successfully generated {'raw' if raw else 'packed'} binary file asset: {out_file} ({len(blob)} bytes)")
 
 if __name__ == '__main__': 
     main()

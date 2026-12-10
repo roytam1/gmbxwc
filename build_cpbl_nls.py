@@ -7,6 +7,7 @@ Compiles Windows NLS files directly into the unified 40-byte header CPBL specifi
 
 import sys
 import struct
+import lz0_enc
 
 def parse_nls(nls_path):
     with open(nls_path, "rb") as f:
@@ -139,10 +140,17 @@ def build_unified_blob(nls_path):
 
 def main():
     if len(sys.argv) < 3:
-        print("Usage: python build_cpbl_nls.py <input.nls> <output.cpbl>")
+        print("Usage: python build_cpbl_nls.py <input.nls> <output.cpbl> [-raw]")
+        print("  Default writes the packed blob (LZ0); -raw keeps the plain blob.")
         sys.exit(1)
         
     cp_num, blob = build_unified_blob(sys.argv[1])
+    blob = bytes(blob)
+    raw = lz0_enc.raw_requested(sys.argv[3:])
+    if not raw:
+        blob, info = lz0_enc.pack_blob(blob)
+        print(f"packed {sys.argv[2]}: {info['raw_size']} -> {len(blob)} bytes "
+              f"({100.0 * len(blob) / info['raw_size']:.1f}%, stride {info['stride']})")
     with open(sys.argv[2], "wb") as f:
         f.write(blob)
     print(f"Unified CPBL structure successfully compiled for CP {cp_num} ({len(blob)} bytes).")

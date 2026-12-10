@@ -4,7 +4,7 @@
 Usage:
     python build_cpbl_bundle.py [output]
 
-Default output is gmbxwc_bundle.dat, the fixed name gmbxwc_ext.dll
+Default output is gmbxwc.dat, the fixed name gmbxwc_ext.dll
 auto-loads (DLL directory first, then current directory).
 
 The inventory (codepage, blob file, display name) is read from g_tables[]
@@ -16,7 +16,8 @@ in the bundle. Layout (all little-endian):
     magic 4s 'CPBX', version u32 (=1), count u32,
     count x (code_page u32, blob_offset u32, blob_size u32,
              blob_name char[32], display_name char[64]),
-    raw CPBL blobs back to back.
+    CPBL blobs back to back (each either a raw blob or a 'CPLZ'
+    packed container; gmbxwc_ext.dll detects the container per record).
 
 Stock Python 3 only (struct, re).
 """
@@ -25,6 +26,8 @@ import os
 import re
 import struct
 import sys
+
+import lz0_enc
 
 SRC = "gmbxwc_dll.c"
 DEFAULT_OUT = "gmbxwc.dat"
@@ -61,9 +64,12 @@ def main():
             fail("blob not found (run from the table directory): %s" % blob_name)
         with open(blob_name, "rb") as f:
             data = f.read()
-        if len(data) < 40:
-            fail("%s: smaller than CodePageHeader" % blob_name)
-        magic, header_cp = struct.unpack("<4sI", data[:8])
+        if len(data) < 16:
+            fail("%s: smaller than a packed/raw blob header" % blob_name)
+        raw = lz0_enc.unpack_blob(data) if lz0_enc.is_packed(data) else data
+        if len(raw) < 40:
+            fail("%s: decoded blob smaller than CodePageHeader" % blob_name)
+        magic, header_cp = struct.unpack("<4sI", raw[:8])
         if magic not in (b"CPBL", b"GB18", b"C219"):
             fail("%s: bad magic %r" % (blob_name, magic))
         if header_cp != int(cp_s):

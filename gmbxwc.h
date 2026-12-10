@@ -4,6 +4,14 @@
 #include <stdlib.h>
 #include <windows.h>
 
+/* Packed table container (built by the Python table scripts, decoded here):
+ *   'CPLZ' | u32 raw_size | u32 payload_size | u32 stride | LZ0 v0.1 payload
+ * The payload decodes to raw_size bytes that are the blob with its bytes
+ * de-interleaved by `stride` (stride 1 = no transform). InitCodePageConverter
+ * accepts either a raw blob or this container. */
+#define GMBXWC_PACKED_MAGIC 0x5A4C5043UL /* 'CPLZ' */
+#define GMBXWC_PACKED_HDR_SIZE 16
+
 /* Struct layouts for the raw binary blobs */
 typedef struct {
     unsigned char min_trail;
@@ -66,6 +74,10 @@ typedef struct {
     const unsigned short* dbcs_lead_table;
     const unsigned short* sbcs_table;
     const unsigned short* dbcs_first_byte_table;
+
+    /* Non-NULL when this context owns a decompressed copy of a packed blob.
+       FreeCodePageConverter() releases it; callers never touch it. */
+    unsigned char* owned_blob;
 } CodePageContext;
 
 #define EBCDIC_MODE_SBCS 0
@@ -81,6 +93,9 @@ typedef struct {
 #endif
 
 /* Unified Conversion Functions */
+/* InitCodePageConverter accepts a plain blob or a packed 'CPLZ' container.
+   For packed input the context owns a decompressed copy, released by
+   FreeCodePageConverter. */
 GMBXWC_API CodePageContext* InitCodePageConverter(const unsigned char* blob_data);
 GMBXWC_API void FreeCodePageConverter(CodePageContext* ctx);
 GMBXWC_API unsigned long CodePage_MB2WC(const CodePageContext* ctx, 

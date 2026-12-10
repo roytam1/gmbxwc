@@ -28,8 +28,8 @@ Order is append-only — never reorder, or existing index users break.
 ## Quick start: converting files
 
 ```bat
-gcc -o gmb2wc.exe gmb2wc.c gmbxwc.c
-gcc -o gwc2mb.exe gwc2mb.c gmbxwc.c
+gcc -o gmb2wc.exe gmb2wc.c gmbxwc.c gmbxwc_lz0.c
+gcc -o gwc2mb.exe gwc2mb.c gmbxwc.c gmbxwc_lz0.c
 
 gmb2wc CP950.DAT big5.txt out-utf16.txt      :: MB -> UTF-16LE (writes BOM)
 gwc2mb CP950.DAT out-utf16.txt back-big5.txt :: UTF-16LE -> MB (skips input BOM)
@@ -40,17 +40,17 @@ Sample fixtures: `106z*.txt` (multibyte inputs), `106z-wc.txt` (UTF-16 input).
 
 ## Using the library
 
-Core engine (`gmbxwc.c` / `gmbxwc.h`, static link — just add `gmbxwc.c` to your build):
+Core engine (`gmbxwc.c` / `gmbxwc.h`, static link — add `gmbxwc.c` and `gmbxwc_lz0.c` to your build):
 
 ```c
-CodePageContext *ctx = InitCodePageConverter(blob_bytes); /* you keep blob alive */
+CodePageContext *ctx = InitCodePageConverter(blob_bytes); /* raw or packed 'CPLZ'; keep a raw blob alive */
 if (ctx && ctx->is_valid) {
     unsigned long need = CodePage_MB2WC(ctx, src, srclen, NULL, 0, NULL);
     /* ... allocate need wchar_t ... */
     CodePage_MB2WC(ctx, src, srclen, dest, need, &unmapped); /* U+FFFD on unmapped */
     CodePage_WC2MB(ctx, wsrc, wsrclen, mdest, mneed, &unmapped); /* def_char on unmapped */
 }
-FreeCodePageConverter(ctx); /* frees ctx only, not the blob */
+FreeCodePageConverter(ctx); /* frees the ctx and any decompressed copy it owns */
 ```
 
 Three ways to consume the DLLs, which hide blobs entirely behind the dense index:
@@ -61,20 +61,25 @@ Three ways to consume the DLLs, which hide blobs entirely behind the dense index
    `GmbxwcApi_Load(hDll, &api)`, then call through `api.*`. Free ctxs before
    `FreeLibrary`.
 3. Indexed one-shots for simple cases: `CodePage_IndexedMB2WC(idx, …)` /
-   `CodePage_IndexedWC2MB(idx, …)` (fresh ctx per call; prefer
-   `CreateConverter` + `MB2WC`/`WC2MB` in loops).
+   `CodePage_IndexedWC2MB(idx, …)` (fresh ctx per call, but the table is
+   decoded only on its first use; prefer `CreateConverter` + `MB2WC`/`WC2MB`
+   in loops).
 
 Discovery: `CodePage_EmbeddedCount()`, `CodePage_EmbeddedInfo(idx, &info)`
 (`code_page` + `blob_name` + `display_name`), `CodePage_FindIndexForCodePage(932, &idx)`.
 
 Two DLL flavors share this API — pick one per binary (never link both glues together):
 
-- **`gmbxwc.dll`** — all tables embedded as `CPBL` resources. Build: `mkdll.bat`
-  (MSVC) or `mkdll-mingw.bat` (`windres` + `gcc -shared`, also makes `libgmbxwc.a`).
+- **`gmbxwc.dll`** — all tables embedded as `CPBL` resources (packed blobs, so
+  the DLL is roughly half the size of the plain tables). A packed table is
+  decoded once per index into a shared cache; contexts and one-shot calls then
+  reuse it. Build: `mkdll.bat` (MSVC) or `mkdll-mingw.bat` (`windres` +
+  `gcc -shared`, also makes `libgmbxwc.a`).
 - **`gmbxwc_ext.dll`** — same API, tables + inventory loaded from a single external
-  `gmbxwc.dat` (DLL directory, then CWD; auto-loaded on first use).
-  Build: `mkext.bat`, then `python build_cpbl_bundle.py`. No bundle (or a corrupt
-  one) means `EmbeddedCount() == 0` and converting entry points return NULL/0.
+  `gmbxwc.dat` (DLL directory, then CWD; auto-loaded on first use). Each table
+  is read and decoded on first use, then cached. Build: `mkext.bat`, then
+  `python build_cpbl_bundle.py`. No bundle (or a corrupt one) means
+  `EmbeddedCount() == 0` and converting entry points return NULL/0.
 
 ## Building tables from sources
 
@@ -86,9 +91,10 @@ python build_cpbl_ucm.py <in.ucm> <out.DAT> {-stateless|-ebcdic|-gb18030} -bin <
 python build_cpbl_nls.py <in.nls> <out.dat>      :: cp + defchar come from the NLS header
 ```
 
-`-bin` writes the raw blob (`-c` emits a C array, rarely used). `def_char` is the
-WC→MB fallback (`0x3f` normally, `0x6f` for EBCDIC). After changing a generator,
-re-run `mkdat.bat` and sanity-check with `cpbldump` plus a round-trip.
+`-bin` writes the packed blob (`-raw` keeps the plain format; `-c` emits a plain
+C array). `def_char` is the WC→MB fallback (`0x3f` normally, `0x6f` for EBCDIC).
+After changing a generator, re-run `mkdat.bat` and sanity-check with `cpbldump`
+plus a round-trip.
 
 ## Adding a new codepage
 
@@ -109,11 +115,21 @@ trail-window trie → trail pool (u16, u32 if non-BMP entries exist) → WC→MB
 GB18030 supplementary plane U+10000–U+10FFFF is algorithmic). See `AGENTS.md`
 for the full layout and engine notes.
 
+The shipped `.DAT` files are packed: an outer `'CPLZ'` container
+(`'CPLZ'`, raw size, payload size, byte-plane stride, then an LZ0 v0.1 stream)
+holds the blob. `InitCodePageConverter` decodes it transparently and owns the
+decompressed copy; a plain blob still works. Total table size is 2.34 MB
+unpacked and ~1.05 MB packed. `python lz0_enc.py unpack <in> <out>` restores
+the plain blob, `mkdat.bat`/the builders produce packed output (`-raw` opt-out).
+
 ## Requirements
 
 - Windows, C89-clean code (`gcc -std=c89 -pedantic -Wall` warning-free).
 - MSVC (`cl`, `rc`, `lib`) for `mkdll.bat` / `mkext.bat`, or MinGW
   (`gcc`, `windres` in `C:\msys64\mingw64\bin`) for the `-mingw` recipes.
-- Stock Python 3 only for the table/bundle scripts (`struct`, `csv`, `re`).
+- Stock Python 3 only for the table/bundle scripts (`struct`, `csv`, `re`, plus
+  the local `lz0_enc.py`; no third-party packages).
+- The LZ0 decoder is vendored in `third_party/lz0/` (MIT, see its `README.md`);
+  `gmbxwc_lz0.c` is the one translation unit that compiles it.
 - `AGENTS.md` holds the machine-precise contract (API, layouts, ground truths);
   keep it in sync when behavior changes.

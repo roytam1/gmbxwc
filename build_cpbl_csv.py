@@ -1,6 +1,7 @@
 import sys
 import struct
 import csv
+import lz0_enc
 
 def parse_csv(filename, is_gb18030):
     sbcs_map = {}       # single-byte: int -> uc_val
@@ -196,11 +197,12 @@ def build_blob(csv_path, cp_num, style, defchar):
 
 def main():
     if len(sys.argv) < 7:
-        print("Usage: python build_cpbl_csv.py <csv_file> <output_file> -style [-bin|-c] <cp_id> <def_char>")
+        print("Usage: python build_cpbl_csv.py <csv_file> <output_file> -style [-bin|-c] <cp_id> <def_char> [-raw]")
+        print("  -bin writes the packed blob (LZ0); add -raw for the plain blob, -c for a C array.")
         sys.exit(1)
     
     csv_file, out_file, style, out_flag, cp_id, def_char = sys.argv[1], sys.argv[2], sys.argv[3].lower(), sys.argv[4].lower(), int(sys.argv[5]), int(sys.argv[6], 0)
-    blob = build_blob(csv_file, cp_id, style, def_char)
+    blob = bytes(build_blob(csv_file, cp_id, style, def_char))
     
     if out_flag == "-c":
         with open(out_file, 'w') as f:
@@ -209,6 +211,11 @@ def main():
                 f.write(f"0x{b:02X}, " + ("\n " if (i+1)%12==0 else ""))
             f.write("\n};\n")
     else:
+        raw = lz0_enc.raw_requested(sys.argv[7:])
+        if not raw:
+            blob, info = lz0_enc.pack_blob(blob)
+            print(f"packed {out_file}: {info['raw_size']} -> {len(blob)} bytes "
+                  f"({100.0 * len(blob) / info['raw_size']:.1f}%, stride {info['stride']})")
         with open(out_file, 'wb') as f: f.write(blob)
 
 if __name__ == '__main__': main()

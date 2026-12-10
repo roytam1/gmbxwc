@@ -6,24 +6,25 @@
  * from resources and forwards to InitCodePageConverter / CodePage_MB2WC /
  * CodePage_WC2MB.
  *
- * Resource blobs live as long as the DLL is loaded; contexts created by
- * CodePage_CreateConverter point into them, so free every ctx with
- * FreeCodePageConverter BEFORE unloading the DLL.
+ * Resource blobs live as long as the DLL is loaded and are usually packed
+ * ('CPLZ'). The first use of an index decodes the blob into a shared cache;
+ * every later ctx (and one-shot call) uses that decoded copy. Free every ctx
+ * with FreeCodePageConverter BEFORE unloading the DLL.
  */
 #include "gmbxwc.h"
 
 static HINSTANCE g_hGmbxwcInstance = NULL;
-
-BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
-    (void)lpvReserved;
-    if (fdwReason == DLL_PROCESS_ATTACH) {
-        g_hGmbxwcInstance = hinstDLL;
-        /*DisableThreadLibraryCalls(hinstDLL);*/
-    }
-    return TRUE;
-}
+static CRITICAL_SECTION g_cs;
+static int g_cs_ready = 0;
 
 #define GMBXWC_RES_BASE 1000
+
+static unsigned long ReadU32LE(const unsigned char* p) {
+    return ((unsigned long)p[0])
+         | ((unsigned long)p[1] << 8)
+         | ((unsigned long)p[2] << 16)
+         | ((unsigned long)p[3] << 24);
+}
 
 /* Inventory entry: dense index is the position in this table. */
 typedef struct {
@@ -56,6 +57,33 @@ static const TableEntry g_tables[] = {
 };
 
 #define GMBXWC_TABLE_N (sizeof(g_tables) / sizeof(g_tables[0]))
+
+/* Decoded packed tables, shared by every context and one-shot call.
+   Filled lazily (one decode per index) and released at unload. */
+static unsigned char* g_decoded[GMBXWC_TABLE_N];
+
+BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
+    unsigned long i;
+    (void)lpvReserved;
+    if (fdwReason == DLL_PROCESS_ATTACH) {
+        g_hGmbxwcInstance = hinstDLL;
+        InitializeCriticalSection(&g_cs);
+        g_cs_ready = 1;
+        /*DisableThreadLibraryCalls(hinstDLL);*/
+    } else if (fdwReason == DLL_PROCESS_DETACH) {
+        for (i = 0; i < (unsigned long)GMBXWC_TABLE_N; i++) {
+            if (g_decoded[i] != NULL) {
+                free(g_decoded[i]);
+                g_decoded[i] = NULL;
+            }
+        }
+        if (g_cs_ready) {
+            DeleteCriticalSection(&g_cs);
+            g_cs_ready = 0;
+        }
+    }
+    return TRUE;
+}
 
 /* Resolve the locked resource bytes for a dense index. Returns NULL on error. */
 static const unsigned char* LockedBlobByIndex(unsigned long index, unsigned long* p_size) {
@@ -92,6 +120,24 @@ static const unsigned char* LockedBlobByIndex(unsigned long index, unsigned long
     if (ptr == NULL) {
         return NULL;
     }
+    /* Packed table: the header is compressed, so only the container can be
+       checked here; the decoded codepage is verified by CreateConverter. */
+    if (ReadU32LE(ptr) == GMBXWC_PACKED_MAGIC) {
+        unsigned long raw_size = ReadU32LE(ptr + 4);
+        unsigned long payload_size = ReadU32LE(ptr + 8);
+        unsigned long stride = ReadU32LE(ptr + 12);
+        if (size < GMBXWC_PACKED_HDR_SIZE
+            || raw_size < (unsigned long)sizeof(CodePageHeader)
+            || payload_size == 0
+            || payload_size > (unsigned long)size - GMBXWC_PACKED_HDR_SIZE
+            || stride < 1 || stride > 8) {
+            return NULL;
+        }
+        if (p_size) {
+            *p_size = (unsigned long)size;
+        }
+        return ptr;
+    }
     /* Light validation: known magic + expected codepage. No copy; no unlock/free needed. */
     h = (const CodePageHeader*)ptr;
     if (h->magic != 0x4C425043UL && h->magic != 0x38314247UL && h->magic != 0x39313243UL) {
@@ -104,6 +150,41 @@ static const unsigned char* LockedBlobByIndex(unsigned long index, unsigned long
         *p_size = (unsigned long)size;
     }
     return ptr;
+}
+
+/* Resource bytes for a dense index. Packed tables are decoded once and cached
+   in g_decoded[] so contexts and one-shot calls share one decoded copy.
+   Returns NULL if the blob is unavailable or fails validation. */
+static const unsigned char* SharedBlobByIndex(unsigned long index) {
+    const unsigned char* blob;
+    CodePageContext* tmp;
+    unsigned char* decoded;
+
+    blob = LockedBlobByIndex(index, NULL);
+    if (blob == NULL) {
+        return NULL;
+    }
+    if (ReadU32LE(blob) != GMBXWC_PACKED_MAGIC) {
+        return blob; /* plain resource: zero-copy */
+    }
+    if (g_cs_ready) {
+        EnterCriticalSection(&g_cs);
+    }
+    decoded = g_decoded[index];
+    if (decoded == NULL) {
+        tmp = InitCodePageConverter(blob);
+        if (tmp != NULL && tmp->is_valid && tmp->owned_blob != NULL
+            && tmp->code_page == g_tables[index].code_page) {
+            decoded = tmp->owned_blob;
+            tmp->owned_blob = NULL; /* the cache owns it from here */
+            g_decoded[index] = decoded;
+        }
+        FreeCodePageConverter(tmp);
+    }
+    if (g_cs_ready) {
+        LeaveCriticalSection(&g_cs);
+    }
+    return decoded;
 }
 
 unsigned long CodePage_EmbeddedCount(void) {
@@ -138,11 +219,21 @@ BOOL CodePage_FindIndexForCodePage(unsigned long code_page, unsigned long* p_ind
 
 CodePageContext* CodePage_CreateConverter(unsigned long index) {
     const unsigned char* blob;
-    blob = LockedBlobByIndex(index, NULL);
+    CodePageContext* ctx;
+    blob = SharedBlobByIndex(index);
     if (blob == NULL) {
         return NULL;
     }
-    return InitCodePageConverter(blob);
+    ctx = InitCodePageConverter(blob);
+    if (ctx == NULL) {
+        return NULL;
+    }
+    /* The cache is validated on fill; keep the guard for plain resources. */
+    if (ctx->code_page != g_tables[index].code_page) {
+        FreeCodePageConverter(ctx);
+        return NULL;
+    }
+    return ctx;
 }
 
 unsigned long CodePage_IndexedMB2WC(unsigned long index,

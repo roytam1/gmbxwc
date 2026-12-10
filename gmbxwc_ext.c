@@ -17,11 +17,13 @@
  *
  * Minimal-memory model: loading the bundle reads only the header plus
  * the directory (~2 KB). Each table blob is read from disk on the first
- * CodePage_CreateConverter for its index and then cached; tables never
- * used stay on disk. Enumeration (Count/Info/FindIndex) never touches
- * blob bytes. Cached blobs are released together at unload, so free every
- * ctx with FreeCodePageConverter (and stop using info strings) BEFORE
- * unloading the DLL.
+ * use of its index, decoded once if packed, and the plain bytes are cached;
+ * tables never used stay on disk. Every context then points at that shared
+ * decoded copy, so repeated CreateConverter and one-shot calls cost no extra
+ * decode or RAM. Enumeration (Count/Info/FindIndex) never touches blob
+ * bytes. Cached blobs are released together at unload, so free every ctx
+ * with FreeCodePageConverter (and stop using info strings) BEFORE unloading
+ * the DLL.
  *
  * This file keeps NO compiled-in table. If the bundle is missing or fails
  * validation, CodePage_EmbeddedCount returns 0 and every other entry point
@@ -57,7 +59,7 @@ typedef struct {
     unsigned long blob_size;
     char blob_name[GMBXWC_BUNDLE_NAME_LEN];
     char display_name[GMBXWC_BUNDLE_DISP_LEN];
-    unsigned char* blob; /* NULL until first CreateConverter for this index */
+    unsigned char* blob; /* NULL until first use; then the decoded (plain) blob */
 } TableSlot;
 
 static HINSTANCE g_hExtInstance = NULL;
@@ -228,7 +230,7 @@ static int TryLoadBundle(void) {
             free(dir);
             return 0;
         }
-        if (sz < sizeof(CodePageHeader) || off > file_len || sz > file_len - off) {
+        if (sz < GMBXWC_PACKED_HDR_SIZE || off > file_len || sz > file_len - off) {
             free(slots);
             free(dir);
             return 0;
@@ -288,6 +290,22 @@ static unsigned char* ReadBlobBytes(const TableSlot* s) {
         return NULL;
     }
     fclose(fp);
+    /* Packed table: blob_size covers the container, so bound-check the header
+       here; LoadTableBlob decodes it and rejects a bad stream. */
+    if (ReadU32LE(buf) == GMBXWC_PACKED_MAGIC) {
+        unsigned long raw_size = ReadU32LE(buf + 4);
+        unsigned long payload_size = ReadU32LE(buf + 8);
+        unsigned long stride = ReadU32LE(buf + 12);
+        if (s->blob_size < GMBXWC_PACKED_HDR_SIZE
+            || raw_size < (unsigned long)sizeof(CodePageHeader)
+            || payload_size == 0
+            || payload_size > s->blob_size - GMBXWC_PACKED_HDR_SIZE
+            || stride < 1 || stride > 8) {
+            free(buf);
+            return NULL;
+        }
+        return buf;
+    }
     h = (const CodePageHeader*)buf;
     if ((h->magic != 0x4C425043UL && h->magic != 0x38314247UL && h->magic != 0x39313243UL)
         || h->code_page != s->code_page) {
@@ -297,11 +315,15 @@ static unsigned char* ReadBlobBytes(const TableSlot* s) {
     return buf;
 }
 
-/* Reads one table blob on first use and caches it; later calls reuse the
+/* Reads one table blob on first use, decodes it if packed, validates the
+   plain blob and caches it; later contexts and one-shot calls share the
    cache. Returns NULL on any failure (only that index is affected). */
 static const unsigned char* LoadTableBlob(unsigned long index) {
     TableSlot* s;
     unsigned char* buf;
+    unsigned char* raw;
+    const CodePageHeader* h;
+    CodePageContext* tmp;
     const unsigned char* result;
     int locked;
     if (g_slots == NULL || index >= g_table_count || !g_have_path) {
@@ -317,6 +339,28 @@ static const unsigned char* LoadTableBlob(unsigned long index) {
         result = s->blob;
     } else {
         buf = ReadBlobBytes(s);
+        if (buf != NULL && ReadU32LE(buf) == GMBXWC_PACKED_MAGIC) {
+            tmp = InitCodePageConverter(buf);
+            if (tmp != NULL && tmp->is_valid && tmp->owned_blob != NULL) {
+                raw = tmp->owned_blob;
+                tmp->owned_blob = NULL; /* the cache owns it from here */
+                free(buf);
+                buf = raw;
+            } else {
+                free(buf);
+                buf = NULL;
+            }
+            FreeCodePageConverter(tmp);
+        }
+        if (buf != NULL) {
+            h = (const CodePageHeader*)buf;
+            if ((h->magic != 0x4C425043UL && h->magic != 0x38314247UL
+                 && h->magic != 0x39313243UL)
+                || h->code_page != s->code_page) {
+                free(buf);
+                buf = NULL;
+            }
+        }
         if (buf != NULL) {
             s->blob = buf;
             result = s->blob;
@@ -387,11 +431,21 @@ BOOL CodePage_FindIndexForCodePage(unsigned long code_page, unsigned long* p_ind
 
 CodePageContext* CodePage_CreateConverter(unsigned long index) {
     const unsigned char* blob;
+    CodePageContext* ctx;
     blob = BundleBlobByIndex(index);
     if (blob == NULL) {
         return NULL;
     }
-    return InitCodePageConverter(blob);
+    ctx = InitCodePageConverter(blob);
+    if (ctx == NULL) {
+        return NULL;
+    }
+    /* LoadTableBlob validated the blob before caching it; keep the guard. */
+    if (ctx->code_page != g_slots[index].code_page) {
+        FreeCodePageConverter(ctx);
+        return NULL;
+    }
+    return ctx;
 }
 
 unsigned long CodePage_IndexedMB2WC(unsigned long index,

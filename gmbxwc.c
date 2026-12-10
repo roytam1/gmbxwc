@@ -1,13 +1,97 @@
 #include "gmbxwc.h"
+#include "third_party/lz0/lz0dec_min.h"
 
 /* GB18030 4-byte algorithmic base: bytes 90 30 81 30 (linear index 189000)
    encode U+10000; every supplementary-plane codepoint maps as
    index = codepoint - 0x10000 + GB18030_SUPP_INDEX_BASE. */
 #define GB18030_SUPP_INDEX_BASE 189000UL
 
+static unsigned long ReadU32LE(const unsigned char* p) {
+    return ((unsigned long)p[0])
+         | ((unsigned long)p[1] << 8)
+         | ((unsigned long)p[2] << 16)
+         | ((unsigned long)p[3] << 24);
+}
+
+/* Decodes a 'CPLZ' container into a malloc'd raw blob (NULL on any failure).
+   Layout: 'CPLZ', raw_size, payload_size, stride, LZ0 v0.1 payload.
+   The payload is the blob with its bytes de-interleaved by `stride`; this
+   restores the original byte order. */
+static unsigned char* UnpackPackedBlob(const unsigned char* blob) {
+    unsigned long raw_size;
+    unsigned long payload_size;
+    unsigned long stride;
+    unsigned char* scratch;
+    unsigned char* out;
+    unsigned long k;
+    unsigned long off;
+    unsigned long p;
+    unsigned long chunk;
+
+    raw_size = ReadU32LE(blob + 4);
+    payload_size = ReadU32LE(blob + 8);
+    stride = ReadU32LE(blob + 12);
+    if (raw_size < sizeof(CodePageHeader) || payload_size == 0
+        || stride < 1 || stride > 8) {
+        return NULL;
+    }
+    out = (unsigned char*)malloc(raw_size);
+    if (out == NULL) {
+        return NULL;
+    }
+    if (stride == 1) {
+        if (lz0dec_min_ex(blob + GMBXWC_PACKED_HDR_SIZE, payload_size,
+                          out, raw_size) != (int64_t)raw_size) {
+            free(out);
+            return NULL;
+        }
+        return out;
+    }
+    scratch = (unsigned char*)malloc(raw_size);
+    if (scratch == NULL) {
+        free(out);
+        return NULL;
+    }
+    if (lz0dec_min_ex(blob + GMBXWC_PACKED_HDR_SIZE, payload_size,
+                      scratch, raw_size) != (int64_t)raw_size) {
+        free(scratch);
+        free(out);
+        return NULL;
+    }
+    off = 0;
+    for (k = 0; k < stride && k < raw_size; k++) {
+        chunk = (raw_size - k + stride - 1) / stride;
+        for (p = 0; p < chunk; p++) {
+            out[k + p * stride] = scratch[off + p];
+        }
+        off += chunk;
+    }
+    free(scratch);
+    return out;
+}
+
 CodePageContext* InitCodePageConverter(const unsigned char* blob_data) {
-    const CodePageHeader* h = (const CodePageHeader*)blob_data;
-    CodePageContext* ctx = (CodePageContext*)malloc(sizeof(CodePageContext));
+    const CodePageHeader* h;
+    CodePageContext* ctx;
+    unsigned char* owned = NULL;
+
+    if (blob_data == NULL) {
+        return NULL;
+    }
+    if (ReadU32LE(blob_data) == GMBXWC_PACKED_MAGIC) {
+        owned = UnpackPackedBlob(blob_data);
+        if (owned == NULL) {
+            return NULL;
+        }
+        blob_data = owned;
+    }
+    h = (const CodePageHeader*)blob_data;
+    ctx = (CodePageContext*)malloc(sizeof(CodePageContext));
+    if (ctx == NULL) {
+        free(owned);
+        return NULL;
+    }
+    ctx->owned_blob = owned;
 
     ctx->is_valid = 0;
     ctx->magic = h->magic;
@@ -62,6 +146,12 @@ CodePageContext* InitCodePageConverter(const unsigned char* blob_data) {
 }
 
 void FreeCodePageConverter(CodePageContext* ctx) {
+    if (ctx == NULL) {
+        return;
+    }
+    if (ctx->owned_blob != NULL) {
+        free(ctx->owned_blob);
+    }
     free(ctx);
 }
 

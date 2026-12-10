@@ -13,7 +13,11 @@ are never touched), re-packs gmbxwc.dat (inventory is read from
 gmbxwc_dll.c, so gmbxwc_ext.dll picks the table up with no source change),
 then rebuilds gmbxwc.dll + libgmbxwc.a like mkdll.bat.
 
-Stock Python 3 only (struct, re, shutil, subprocess, ctypes).
+The table may be a plain blob or a packed 'CPLZ' one; its header is read
+after unpacking.
+
+Stock Python 3 only (struct, re, shutil, subprocess, ctypes, plus the local
+lz0_enc module).
 """
 
 import ctypes
@@ -23,6 +27,8 @@ import shutil
 import struct
 import subprocess
 import sys
+
+import lz0_enc
 
 RES_BASE = 1000
 DLL_C = "gmbxwc_dll.c"
@@ -43,9 +49,16 @@ def c_escape(s):
 
 def read_header(dat_path):
     with open(dat_path, "rb") as f:
-        raw = f.read(40)
+        raw = f.read()
+    if len(raw) < 16:
+        fail("%s: file smaller than a blob header" % dat_path)
+    if lz0_enc.is_packed(raw):
+        try:
+            raw = lz0_enc.unpack_blob(raw)
+        except lz0_enc.Lz0Error as exc:
+            fail("%s: cannot unpack packed blob: %s" % (dat_path, exc))
     if len(raw) < 40:
-        fail("%s: file smaller than 40-byte CodePageHeader" % dat_path)
+        fail("%s: decoded file smaller than 40-byte CodePageHeader" % dat_path)
     magic, code_page = struct.unpack("<4sI", raw[:8])
     if magic not in KNOWN_MAGICS:
         fail("%s: unknown magic %r (expected CPBL/GB18/C219)" % (dat_path, magic))
@@ -163,7 +176,7 @@ def main():
             sys.exit(2)
         for cmd in ([windres, RC_FILE, "-o", "gmbxwc_res.o"],
                     [gcc, "-DGMBXWC_BUILD_DLL", "-shared", "-o", "gmbxwc.dll",
-                     "gmbxwc.c", "gmbxwc_dll.c", "gmbxwc_res.o",
+                     "gmbxwc.c", "gmbxwc_lz0.c", "gmbxwc_dll.c", "gmbxwc_res.o",
                      "-Wl,--out-implib,libgmbxwc.a"]):
             print("+ " + " ".join(cmd))
             subprocess.check_call(cmd)
