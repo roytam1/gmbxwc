@@ -178,7 +178,7 @@ def main():
             sys.exit(2)
         for cmd in ([windres, RC_FILE, "-o", "gmbxwc_res.o"],
                     [gcc, "-DGMBXWC_BUILD_DLL", "-shared", "-o", "gmbxwc.dll",
-                     "gmbxwc.c", "gmbxwc_lz0.c", "gmbxwc_dll.c", "gmbxwc_res.o",
+                     "gmbxwc.c", "gmbxwc_lz0.c", "gmbxwc_norm.c", "gmbxwc_dll.c", "gmbxwc_res.o",
                      "-Wl,--out-implib,libgmbxwc.a"]):
             print("+ " + " ".join(cmd))
             subprocess.check_call(cmd)

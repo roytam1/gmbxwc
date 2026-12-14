@@ -12,12 +12,15 @@
  * with FreeCodePageConverter BEFORE unloading the DLL.
  */
 #include "gmbxwc.h"
+#include "gmbxwc_norm.h"
+#include "gmbxwc_internal.h"
 
 static HINSTANCE g_hGmbxwcInstance = NULL;
 static CRITICAL_SECTION g_cs;
 static int g_cs_ready = 0;
 
 #define GMBXWC_RES_BASE 1000
+#define GMBXWC_NORM_RES_ID 2000
 
 static unsigned long ReadU32LE(const unsigned char* p) {
     return ((unsigned long)p[0])
@@ -62,6 +65,9 @@ static const TableEntry g_tables[] = {
    Filled lazily (one decode per index) and released at unload. */
 static unsigned char* g_decoded[GMBXWC_TABLE_N];
 
+/* Decoded NORM resource (optional feature), released at unload. */
+static unsigned char* g_norm_decoded = NULL;
+
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     unsigned long i;
     (void)lpvReserved;
@@ -76,6 +82,10 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
                 free(g_decoded[i]);
                 g_decoded[i] = NULL;
             }
+        }
+        if (g_norm_decoded != NULL) {
+            free(g_norm_decoded);
+            g_norm_decoded = NULL;
         }
         if (g_cs_ready) {
             DeleteCriticalSection(&g_cs);
@@ -189,6 +199,74 @@ static const unsigned char* SharedBlobByIndex(unsigned long index) {
         LeaveCriticalSection(&g_cs);
     }
     return decoded;
+}
+
+/* Locked 'NORM' resource bytes (packed, or a plain blob). */
+static const unsigned char* LockedNormBlob(unsigned long* p_size) {
+    HRSRC hrsrc;
+    HGLOBAL hglob;
+    DWORD size;
+    const unsigned char* ptr;
+
+    if (p_size) {
+        *p_size = 0;
+    }
+    if (g_hGmbxwcInstance == NULL) {
+        return NULL;
+    }
+    hrsrc = FindResourceA(g_hGmbxwcInstance, MAKEINTRESOURCEA(GMBXWC_NORM_RES_ID), "NORM");
+    if (hrsrc == NULL) {
+        return NULL;
+    }
+    size = SizeofResource(g_hGmbxwcInstance, hrsrc);
+    if (size < GMBXWC_PACKED_HDR_SIZE) {
+        return NULL;
+    }
+    hglob = LoadResource(g_hGmbxwcInstance, hrsrc);
+    if (hglob == NULL) {
+        return NULL;
+    }
+    ptr = (const unsigned char*)LockResource(hglob);
+    if (ptr == NULL) {
+        return NULL;
+    }
+    if (p_size) {
+        *p_size = (unsigned long)size;
+    }
+    return ptr;
+}
+
+/* Plain NORM bytes, decoded once from the resource and shared by contexts. */
+static const unsigned char* SharedNormBlob(void) {
+    const unsigned char* blob;
+    const unsigned char* result;
+
+    blob = LockedNormBlob(NULL);
+    if (blob == NULL) {
+        return NULL;
+    }
+    if (ReadU32LE(blob) != GMBXWC_PACKED_MAGIC) {
+        return blob;
+    }
+    if (g_cs_ready) {
+        EnterCriticalSection(&g_cs);
+    }
+    if (g_norm_decoded == NULL) {
+        g_norm_decoded = GmbxwcUnpackBlob(blob);
+    }
+    result = g_norm_decoded;
+    if (g_cs_ready) {
+        LeaveCriticalSection(&g_cs);
+    }
+    return result;
+}
+
+GmbxwcNormalizer* CodePage_CreateNormalizer(void) {
+    const unsigned char* blob = SharedNormBlob();
+    if (blob == NULL) {
+        return NULL;
+    }
+    return InitUnicodeNormalizer(blob);
 }
 
 unsigned long CodePage_EmbeddedCount(void) {

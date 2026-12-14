@@ -17,5 +17,6 @@
 #endif
 
 #include "gmbxwc.h"
+#include "gmbxwc_norm.h"
 
 #endif /* _GMBXWC_IMPORT_H_ */

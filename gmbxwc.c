@@ -1,4 +1,5 @@
 #include "gmbxwc.h"
+#include "gmbxwc_internal.h"
 #include "third_party/lz0/lz0dec_min.h"
 
 /* GB18030 4-byte algorithmic base: bytes 90 30 81 30 (linear index 189000)
@@ -17,7 +18,7 @@ static unsigned long ReadU32LE(const unsigned char* p) {
    Layout: 'CPLZ', raw_size, payload_size, stride, LZ0 v0.1 payload.
    The payload is the blob with its bytes de-interleaved by `stride`; this
    restores the original byte order. */
-static unsigned char* UnpackPackedBlob(const unsigned char* blob) {
+unsigned char* GmbxwcUnpackBlob(const unsigned char* blob) {
     unsigned long raw_size;
     unsigned long payload_size;
     unsigned long stride;
@@ -79,7 +80,7 @@ CodePageContext* InitCodePageConverter(const unsigned char* blob_data) {
         return NULL;
     }
     if (ReadU32LE(blob_data) == GMBXWC_PACKED_MAGIC) {
-        owned = UnpackPackedBlob(blob_data);
+        owned = GmbxwcUnpackBlob(blob_data);
         if (owned == NULL) {
             return NULL;
         }

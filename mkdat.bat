@@ -57,3 +57,6 @@ python build_cpbl_nls.py c_20005.nls c_20005.dat
 
 rem legacy NLS CP20932 (ENC-JP-MS)
 python build_cpbl_nls.py c_20932.nls c_20932.dat
+
+rem Unicode normalization data (NORM.DAT, Unicode 18.0.0)
+python build_cpbl_norm.py

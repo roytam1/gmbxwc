@@ -1,0 +1,16 @@
+LIBRARY gmbxwc
+EXPORTS
+    InitCodePageConverter
+    FreeCodePageConverter
+    CodePage_MB2WC
+    CodePage_WC2MB
+    CodePage_EmbeddedCount
+    CodePage_EmbeddedInfo
+    CodePage_FindIndexForCodePage
+    CodePage_CreateConverter
+    CodePage_IndexedMB2WC
+    CodePage_IndexedWC2MB
+    InitUnicodeNormalizer
+    FreeUnicodeNormalizer
+    NormalizeUTF16
+    CodePage_CreateNormalizer

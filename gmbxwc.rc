@@ -22,3 +22,6 @@
 1017 CPBL "c_20004.dat"
 1018 CPBL "c_20005.dat"
 1019 CPBL "c_20932.dat"
+
+/* Unicode normalization data (optional feature; loaded on demand). */
+2000 NORM "NORM.DAT"
