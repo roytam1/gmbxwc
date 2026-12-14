@@ -1,5 +1,7 @@
 # Vendored LZ0 decoder
 
+## C decoder (`lz0dec_min.h`)
+
 `lz0dec_min.h` is the single-header minimal LZ0 (bitstream v0.1) decompressor
 from the LZ0 project, MIT licensed (see `LICENSE` in this directory).
 
@@ -8,7 +10,7 @@ from the LZ0 project, MIT licensed (see `LICENSE` in this directory).
 - Version: 0.9.0 (LZ0 bitstream v0.1)
 - Format specification: `docs/LZ0_FORMAT.md` upstream
 
-## Local changes (keep this list in sync when re-vendoring)
+### Local changes (keep this list in sync when re-vendoring)
 
 Only portability changes; the decoding logic is untouched:
 
@@ -23,5 +25,16 @@ Everything else, including function names, is upstream. `gmbxwc_lz0.c` is the
 one translation unit in this repo that defines `LZ0DEC_IMPLEMENTATION`; all
 other files only include the header for the prototypes.
 
-The bitstream is pinned to v0.1. The Python encoder (`lz0_enc.py`) targets the
-same bitstream and must be changed together with this file.
+## Python reference encoder/decoder (`lz0_ref.py`)
+
+`lz0_ref.py` is upstream `python/lz0.py`, copied **verbatim** (no local
+patches).
+
+- Upstream commit: `b6bb59e` (2026-12-14), package version 0.9.0
+- Used at build time only: `lz0_enc.py` loads it for `encode_raw()` and for the
+  decoder that `pack_blob()` uses to self-check every stream it writes.
+- Requires Python 3.7+ (`dataclasses`); it is not linked into the C library.
+- Re-vendoring is a straight file copy; do not edit it here.
+
+The bitstream is pinned to v0.1. The C decoder, this Python module and
+`lz0_enc.py` must all be changed together if upstream ever changes the format.

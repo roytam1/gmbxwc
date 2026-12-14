@@ -8,8 +8,8 @@
 |---|---|
 | `gmbxwc.c` / `gmbxwc.h` | The library. `InitCodePageConverter` / `FreeCodePageConverter` / `CodePage_MB2WC` / `CodePage_WC2MB`. `Init` accepts a raw blob or a packed `'CPLZ'` container and may own a decompressed copy |
 | `gmbxwc_lz0.c` | The one translation unit that compiles the vendored LZ0 decoder (`#define LZ0DEC_IMPLEMENTATION`). Add it to every link that includes `gmbxwc.c` |
-| `third_party/lz0/` | Vendored `lz0dec_min.h` (LZ0 0.9.0, MIT) + license + local-patch list. Bitstream v0.1, do not edit the decoder logic |
-| `lz0_enc.py` | Pure-Python LZ0 v0.1 encoder + the `'CPLZ'` container (`pack_blob`/`unpack_blob`, stride best-of 1/2/4). Used by the three table builders |
+| `third_party/lz0/` | Vendored LZ0 code (MIT): `lz0dec_min.h` (C decoder, local portability patches) and `lz0_ref.py` (upstream Python encoder/decoder, verbatim). See its `README.md`; bitstream v0.1, do not edit the codec logic |
+| `lz0_enc.py` | Build-time `'CPLZ'` container on top of the vendored LZ0 Python codec: byte-plane shuffle, stride best-of 1/2/4 (`pack_blob`/`unpack_blob`), default level 6 |
 | `gmb2wc.c` | Test harness MB -> WC: `gmb2wc <table.DAT> <in-mb> <out-utf16le-with-BOM>` |
 | `gwc2mb.c` | Test harness WC -> MB: `gwc2mb <table.DAT> <in-utf16le> <out-mb>` (skips input BOM) |
 | `cpbldump.c` | Table inspector: `cpbldump <table.DAT>` (dumps header, mode, lead table, trail windows) |
@@ -32,7 +32,7 @@
 ## Toolchain
 
 - `gcc`, `gdb`, `mingw32-make` live in `C:\msys64\mingw64\bin`; prepend to `$env:Path` before use. No Makefile — compile directly, e.g. `gcc -o gmb2wc.exe gmb2wc.c gmbxwc.c gmbxwc_lz0.c`.
-- Table scripts need stock Python 3 only (`struct`, `csv`, plus the local `lz0_enc.py`; no third-party deps).
+- Table scripts need stock Python 3.7+ only (`struct`, `csv`, plus the local `lz0_enc.py` and its vendored codec; no third-party deps).
 - `*.exe`, `*.obj`, `*.ilk`, `*.pdb` in the working tree are local build artifacts — do not commit them. `*.DAT`/`*.dat` sources and outputs ARE tracked, so keep them in sync when tables change.
 
 ## Core API (`gmbxwc.h`, C89)
@@ -66,7 +66,7 @@ unsigned long CodePage_WC2MB(const CodePageContext* ctx, const wchar_t* src, uns
 
 - 16-byte header: magic `'CPLZ'`, u32 `raw_size` (size of the blob below), u32 `payload_size`, u32 `stride` (1/2/4/8), then a raw LZ0 v0.1 bitstream (lz0dec_min).
 - The payload decodes to `raw_size` bytes: the blob with its bytes de-interleaved by `stride` (`blob[k::stride]` concatenated, stride 1 = as-is). `Init` re-interleaves after decoding. The transform is a pure permutation, so the decoded blob is byte-identical to the plain format.
-- Stride 2 is the common winner (u16 little-endian tables: separate high/low byte planes); Hong Kong Big5 and EUC-TW prefer 4. `pack_blob()` tries 1/2/4 and keeps the smallest.
+- Stride 2 is the common winner (u16 little-endian tables: separate high/low byte planes); Hong Kong Big5 and EUC-TW prefer 4. `pack_blob()` tries 1/2/4, encodes with upstream's reference codec at level 6 and keeps the smallest; it decodes and compares the winner before returning.
 - The header carries both sizes because `Init` only gets a pointer; `lz0dec_min_ex` needs an explicit input length and output cap. `comp_size` is also the decoder's input bound.
 
 ## Building tables

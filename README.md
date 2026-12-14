@@ -119,17 +119,21 @@ The shipped `.DAT` files are packed: an outer `'CPLZ'` container
 (`'CPLZ'`, raw size, payload size, byte-plane stride, then an LZ0 v0.1 stream)
 holds the blob. `InitCodePageConverter` decodes it transparently and owns the
 decompressed copy; a plain blob still works. Total table size is 2.34 MB
-unpacked and ~1.05 MB packed. `python lz0_enc.py unpack <in> <out>` restores
-the plain blob, `mkdat.bat`/the builders produce packed output (`-raw` opt-out).
+unpacked and ~1.02 MB packed (upstream's reference LZ0 Python encoder at
+level 6, after the byte-plane shuffle). `python lz0_enc.py unpack <in> <out>`
+restores the plain blob; `mkdat.bat`/the builders produce packed output
+(`-raw` opt-out).
 
 ## Requirements
 
 - Windows, C89-clean code (`gcc -std=c89 -pedantic -Wall` warning-free).
 - MSVC (`cl`, `rc`, `lib`) for `mkdll.bat` / `mkext.bat`, or MinGW
   (`gcc`, `windres` in `C:\msys64\mingw64\bin`) for the `-mingw` recipes.
-- Stock Python 3 only for the table/bundle scripts (`struct`, `csv`, `re`, plus
-  the local `lz0_enc.py`; no third-party packages).
-- The LZ0 decoder is vendored in `third_party/lz0/` (MIT, see its `README.md`);
-  `gmbxwc_lz0.c` is the one translation unit that compiles it.
+- Python 3.7+ for the table/bundle scripts (`struct`, `csv`, `re`, plus the
+  local `lz0_enc.py` and its vendored codec; no third-party packages).
+- LZ0 code is vendored in `third_party/lz0/` (MIT, see its `README.md`):
+  `lz0dec_min.h` for the C library and upstream's `lz0_ref.py` for the build
+  scripts. `gmbxwc_lz0.c` is the one translation unit that compiles the C
+  decoder.
 - `AGENTS.md` holds the machine-precise contract (API, layouts, ground truths);
   keep it in sync when behavior changes.
