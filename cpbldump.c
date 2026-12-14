@@ -52,6 +52,7 @@ int main(int argc, char** argv) {
     printf("ctx->wchar_directory = %08x\n", cnvCtx->wchar_directory);
     printf("ctx->wchar_page_pool = %08x\n", cnvCtx->wchar_page_pool);
     printf("ctx->def_char = %d\n", cnvCtx->def_char);
+    printf("ctx->expansion_count = %d\n", cnvCtx->expansion_count);
 
 	if (cnvCtx->is_gb18030) {
 		printf("\n...GB18030 mode...\n\n");

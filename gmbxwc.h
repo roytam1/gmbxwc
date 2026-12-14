@@ -12,6 +12,10 @@
 #define GMBXWC_PACKED_MAGIC 0x5A4C5043UL /* 'CPLZ' */
 #define GMBXWC_PACKED_HDR_SIZE 16
 
+/* 'CPB2' is 'CPBL' with a 48-byte header and an extra 1 MB -> 2 codepoint
+   expansion section at off_expansions (CodePageExpansion entries). */
+#define GMBXWC_CPB2_MAGIC 0x32425043UL /* 'CPB2' */
+
 /* Struct layouts for the raw binary blobs */
 typedef struct {
     unsigned char min_trail;
@@ -34,7 +38,7 @@ typedef struct {
 
 /* Unified Program Header Mapping for Binary Blobs */
 typedef struct {
-    unsigned long magic;         /* 'CPBL', 'C219', or 'GB18' */
+    unsigned long magic;         /* 'CPBL', 'CPB2', 'C219', or 'GB18' */
     unsigned long code_page;
     unsigned long off_windows;
     unsigned long off_pool;
@@ -45,6 +49,23 @@ typedef struct {
     unsigned long is_32bit_pool;
     unsigned long def_char;   /* NEW: Code Page specified default char for unmapped */
 } CodePageHeader;
+
+/* One MB sequence with two Unicode codepoints (HKSCS compatibility mappings).
+   `mb_val` is the 2-byte sequence as (lead << 8) | trail; both codepoints are
+   BMP. Entries are indexed by the engine but do not need to be sorted. */
+typedef struct {
+    unsigned short mb_val;
+    unsigned short cp1;
+    unsigned short cp2;
+    unsigned short reserved;
+} CodePageExpansion;
+
+/* 'CPB2' header: the regular 40-byte header plus the expansion section. */
+typedef struct {
+    CodePageHeader base;
+    unsigned long off_expansions;
+    unsigned long expansion_count;
+} CodePageHeaderV2;
 
 /* Unified Context Structure */
 typedef struct {
@@ -78,6 +99,10 @@ typedef struct {
     /* Non-NULL when this context owns a decompressed copy of a packed blob.
        FreeCodePageConverter() releases it; callers never touch it. */
     unsigned char* owned_blob;
+
+    /* 'CPB2' 1 MB -> 2 codepoint expansions (NULL/0 for other blobs). */
+    const CodePageExpansion* expansions;
+    unsigned long expansion_count;
 } CodePageContext;
 
 #define EBCDIC_MODE_SBCS 0

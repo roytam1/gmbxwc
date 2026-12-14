@@ -124,6 +124,11 @@ level 6, after the byte-plane shuffle). `python lz0_enc.py unpack <in> <out>`
 restores the plain blob; `mkdat.bat`/the builders produce packed output
 (`-raw` opt-out).
 
+CP951 (`HKSCS2K8.DAT`) uses the `'CPB2'` variant: a 48-byte header plus an
+expansion section for the four HKSCS-2008 one-to-two codepoint mappings
+(`88 62 ↔ U+00CA U+0304`, etc.). Older libraries treat `'CPB2'` as invalid
+(`is_valid = 0`); the other 19 tables remain `'CPBL'` and stay readable.
+
 ## Requirements
 
 - Windows, C89-clean code (`gcc -std=c89 -pedantic -Wall` warning-free).

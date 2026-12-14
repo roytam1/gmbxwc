@@ -307,8 +307,13 @@ static unsigned char* ReadBlobBytes(const TableSlot* s) {
         return buf;
     }
     h = (const CodePageHeader*)buf;
-    if ((h->magic != 0x4C425043UL && h->magic != 0x38314247UL && h->magic != 0x39313243UL)
+    if ((h->magic != 0x4C425043UL && h->magic != 0x38314247UL
+         && h->magic != 0x39313243UL && h->magic != GMBXWC_CPB2_MAGIC)
         || h->code_page != s->code_page) {
+        free(buf);
+        return NULL;
+    }
+    if (h->magic == GMBXWC_CPB2_MAGIC && s->blob_size < sizeof(CodePageHeaderV2)) {
         free(buf);
         return NULL;
     }
@@ -355,7 +360,7 @@ static const unsigned char* LoadTableBlob(unsigned long index) {
         if (buf != NULL) {
             h = (const CodePageHeader*)buf;
             if ((h->magic != 0x4C425043UL && h->magic != 0x38314247UL
-                 && h->magic != 0x39313243UL)
+                 && h->magic != 0x39313243UL && h->magic != GMBXWC_CPB2_MAGIC)
                 || h->code_page != s->code_page) {
                 free(buf);
                 buf = NULL;

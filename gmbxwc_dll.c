@@ -140,7 +140,11 @@ static const unsigned char* LockedBlobByIndex(unsigned long index, unsigned long
     }
     /* Light validation: known magic + expected codepage. No copy; no unlock/free needed. */
     h = (const CodePageHeader*)ptr;
-    if (h->magic != 0x4C425043UL && h->magic != 0x38314247UL && h->magic != 0x39313243UL) {
+    if (h->magic != 0x4C425043UL && h->magic != 0x38314247UL
+        && h->magic != 0x39313243UL && h->magic != GMBXWC_CPB2_MAGIC) {
+        return NULL;
+    }
+    if (h->magic == GMBXWC_CPB2_MAGIC && size < (DWORD)sizeof(CodePageHeaderV2)) {
         return NULL;
     }
     if (h->code_page != g_tables[index].code_page) {

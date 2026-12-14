@@ -1,4 +1,5 @@
 import sys
+import re
 import struct
 import lz0_enc
 
@@ -9,6 +10,7 @@ def parse_ucm(filename, is_gb18030):
     wc2mb = {}          # uc_val -> mb int representation (for 1 or 2 byte)
     ext_b_mappings = {} # uc_val > 0xFFFF -> mb int representation
     four_byte_list = [] # for GB18030 ranges
+    expansions = {}     # tuple(bytes) -> (cp1, cp2) for 1 MB -> 2 codepoints
     in_charmap = False
 
     with open(filename, 'r', encoding='utf-8', errors='ignore') as f:
@@ -24,24 +26,41 @@ def parse_ucm(filename, is_gb18030):
             
             if in_charmap and line.startswith('<U'):
                 parts = line.split()
-                if len(parts) < 2: 
+                # Collect every <U...> tag before the byte sequence; a mapping
+                # may have more than one codepoint (e.g. <U00CA><U0304>).
+                cps = []
+                idx = 0
+                while idx < len(parts) and parts[idx].startswith('<U'):
+                    cps.extend(int(m, 16) for m in re.findall(r'<U([0-9A-Fa-f]+)>', parts[idx]))
+                    idx += 1
+                if not cps or idx >= len(parts):
                     continue
 
-                # 1. Parse Unicode Codepoint string (handles <UXXXX> or <UXXXXXXXX>)
-                uc_str = parts[0][2:-1]
-                uc_val = int(uc_str, 16)
-
-                # 2. Parse MultiByte hex notation sequence (\x81\x30\x81\x30)
-                mb_str = parts[1]
+                # Parse MultiByte hex notation sequence (\x81\x30\x81\x30)
+                mb_str = parts[idx]
                 mb_bytes = tuple(int(b, 16) for b in mb_str.split('\\x') if b)
-
                 if not mb_bytes:
                     continue
 
-                # 3. Parse ICU Precision state indicator (|0, |1, |2, |3)
+                # Parse ICU Precision state indicator (|0, |1, |2, |3)
                 indicator = 0
-                if len(parts) >= 3 and parts[2].startswith('|'):
-                    indicator = int(parts[2][1])
+                if idx + 1 < len(parts) and parts[idx + 1].startswith('|'):
+                    indicator = int(parts[idx + 1][1])
+
+                if len(cps) > 1:
+                    if len(cps) != 2 or len(mb_bytes) != 2 or any(c > 0xFFFF for c in cps):
+                        print("%s: unsupported multi-codepoint mapping (need 2 MB bytes and 2 BMP codepoints): %r"
+                              % (filename, line.strip()), file=sys.stderr)
+                        sys.exit(1)
+                    if indicator != 0:
+                        print("%s: multi-codepoint mappings must be roundtrip |0 rows: %r"
+                              % (filename, line.strip()), file=sys.stderr)
+                        sys.exit(1)
+                    expansions[mb_bytes] = (cps[0], cps[1])
+                    mb_map[mb_bytes] = 0  # keep the lead/trail structure, value comes from the expansion
+                    continue
+
+                uc_val = cps[0]
 
                 # Route to decoding structures (Roundtrip |0 or Fallback Decode |3)
                 if indicator in (0, 3):
@@ -83,19 +102,25 @@ def parse_ucm(filename, is_gb18030):
                 curr_idx, curr_uc = idx, uc
         gb_ranges.append((start_idx, curr_idx, start_uc))
 
-    return sbcs_map, mb_map, wc2mb, gb_ranges, ext_b_mappings
+    return sbcs_map, mb_map, wc2mb, gb_ranges, ext_b_mappings, expansions
 
 def build_blob(ucm_path, cp_num, style, defchar):
     is_ebcdic = (style == "-ebcdic")
     is_gb18030 = (style == "-gb18030")
     
-    sbcs_map, mb_map, wc2mb, gb_ranges, ext_b_mappings = parse_ucm(ucm_path, is_gb18030)
-    
+    sbcs_map, mb_map, wc2mb, gb_ranges, ext_b_mappings, expansions = parse_ucm(ucm_path, is_gb18030)
+
+    if expansions and (is_gb18030 or is_ebcdic):
+        print("%s: multi-codepoint mappings are only supported for stateless tables"
+              % ucm_path, file=sys.stderr)
+        sys.exit(1)
+
     if is_gb18030: magic = b'GB18'
     elif is_ebcdic: magic = f"C{cp_num:03d}".encode('ascii')[:4]
+    elif expansions: magic = b'CPB2'
     else: magic = b'CPBL'
 
-    base_header_size = 40
+    base_header_size = 48 if expansions else 40
     sbcs_table = [0] * 256
     dbcs_lead_table = [0] * 256
     trail_windows = []
@@ -194,10 +219,18 @@ def build_blob(ucm_path, cp_num, style, defchar):
     off_pages = off_dir + (len(page_directory) * 2)
     off_extra = off_pages + (len(unique_pages) * 512)
     extra_count = len(gb_ranges) if is_gb18030 else len(ext_b_mappings)
+    extra_entry_size = 12 if is_gb18030 else 8
+    off_expansions = off_extra + extra_count * extra_entry_size
 
     blob = bytearray()
     # Header format: magic, cp, windows, pool, dir, pages, extra, count, is_32bit_pool, defchar
-    blob.extend(struct.pack('<4sIIIIIIIII', magic, cp_num, off_windows, off_pool, off_dir, off_pages, off_extra, extra_count, is_32bit_pool, defchar))
+    if expansions:
+        blob.extend(struct.pack('<4s' + 'I' * 11, magic, cp_num, off_windows, off_pool, off_dir,
+                                off_pages, off_extra, extra_count, is_32bit_pool, defchar,
+                                off_expansions, len(expansions)))
+    else:
+        blob.extend(struct.pack('<4s' + 'I' * 9, magic, cp_num, off_windows, off_pool, off_dir,
+                                off_pages, off_extra, extra_count, is_32bit_pool, defchar))
     
     # Payload sections
     for val in sbcs_table: blob.extend(struct.pack('<H', val))
@@ -218,7 +251,11 @@ def build_blob(ucm_path, cp_num, style, defchar):
     else:
         sorted_ext_b = sorted(ext_b_mappings.items(), key=lambda x: x[0])
         for uni, dbcs in sorted_ext_b:
-            blob.extend(struct.pack('<IH', uni, dbcs))
+            blob.extend(struct.pack('<IHH', uni, dbcs, 0))
+
+    # 'CPB2' expansion entries: 2-byte MB -> two BMP codepoints.
+    for mb, cps in sorted(expansions.items()):
+        blob.extend(struct.pack('<HHHH', (mb[0] << 8) | mb[1], cps[0], cps[1], 0))
 
     return blob
 

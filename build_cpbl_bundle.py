@@ -70,8 +70,10 @@ def main():
         if len(raw) < 40:
             fail("%s: decoded blob smaller than CodePageHeader" % blob_name)
         magic, header_cp = struct.unpack("<4sI", raw[:8])
-        if magic not in (b"CPBL", b"GB18", b"C219"):
+        if magic not in (b"CPBL", b"CPB2", b"GB18", b"C219"):
             fail("%s: bad magic %r" % (blob_name, magic))
+        if len(raw) < (48 if magic == b"CPB2" else 40):
+            fail("%s: smaller than its header" % blob_name)
         if header_cp != int(cp_s):
             fail("%s: header code_page=%d disagrees with inventory %s"
                  % (blob_name, header_cp, cp_s))

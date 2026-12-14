@@ -9,6 +9,7 @@ def parse_csv(filename, is_gb18030):
     wc2mb = {}          # uc_val -> mb int representation (for 1 or 2 byte)
     ext_b_mappings = {} # uc_val > 0xFFFF -> mb int representation
     four_byte_list = [] # for GB18030 ranges
+    expansions = {}     # tuple(bytes) -> (cp1, cp2) for 1 MB -> 2 codepoints
 
     with open(filename, 'r', encoding='utf-8') as f:
         reader = csv.reader(f)
@@ -19,12 +20,24 @@ def parse_csv(filename, is_gb18030):
             
             try:
                 mb_clean = col1.replace('0x', '').replace('\\x', '').replace(' ', '')
-                wc_clean = col2.replace('0x', '').replace('\\x', '').replace(' ', '')
-                uc_val = int(wc_clean, 16)
+                wc_field = col2.replace('<', ' ').replace('>', ' ').replace(',', ' ')
+                uc_vals = [int(p.replace('0x', '').replace('\\x', ''), 16)
+                           for p in wc_field.split() if p]
                 mb_bytes = tuple(int(mb_clean[i:i+2], 16) for i in range(0, len(mb_clean), 2))
             except ValueError: continue
 
-            if not mb_bytes: continue
+            if not mb_bytes or not uc_vals: continue
+
+            if len(uc_vals) > 1:
+                if len(uc_vals) != 2 or len(mb_bytes) != 2 or any(v > 0xFFFF for v in uc_vals):
+                    print("%s: unsupported multi-codepoint mapping %r -> %r"
+                          % (filename, mb_bytes, uc_vals), file=sys.stderr)
+                    sys.exit(1)
+                expansions[mb_bytes] = (uc_vals[0], uc_vals[1])
+                mb_map[mb_bytes] = 0  # keep the lead/trail structure, value comes from the expansion
+                continue
+
+            uc_val = uc_vals[0]
 
             if len(mb_bytes) == 1:
                 sbcs_map[mb_bytes[0]] = uc_val
@@ -57,19 +70,25 @@ def parse_csv(filename, is_gb18030):
                 curr_idx, curr_uc = idx, uc
         gb_ranges.append((start_idx, curr_idx, start_uc))
 
-    return sbcs_map, mb_map, wc2mb, gb_ranges, ext_b_mappings
+    return sbcs_map, mb_map, wc2mb, gb_ranges, ext_b_mappings, expansions
 
 def build_blob(csv_path, cp_num, style, defchar):
     is_ebcdic = (style == "-ebcdic")
     is_gb18030 = (style == "-gb18030")
     
-    sbcs_map, mb_map, wc2mb, gb_ranges, ext_b_mappings = parse_csv(csv_path, is_gb18030)
-    
+    sbcs_map, mb_map, wc2mb, gb_ranges, ext_b_mappings, expansions = parse_csv(csv_path, is_gb18030)
+
+    if expansions and (is_gb18030 or is_ebcdic):
+        print("%s: multi-codepoint mappings are only supported for stateless tables"
+              % csv_path, file=sys.stderr)
+        sys.exit(1)
+
     if is_gb18030: magic = b'GB18'
     elif is_ebcdic: magic = f"C{cp_num:03d}".encode('ascii')[:4]
+    elif expansions: magic = b'CPB2'
     else: magic = b'CPBL'
 
-    base_header_size = 40
+    base_header_size = 48 if expansions else 40
     sbcs_table = [0] * 256
     dbcs_lead_table = [0] * 256
     trail_windows = []
@@ -168,10 +187,19 @@ def build_blob(csv_path, cp_num, style, defchar):
     off_pages = off_dir + (len(page_directory) * 2)
     off_extra = off_pages + (len(unique_pages) * 512)
     extra_count = len(gb_ranges) if is_gb18030 else len(ext_b_mappings)
+    extra_entry_size = 12 if is_gb18030 else 8
+    off_expansions = off_extra + extra_count * extra_entry_size
 
     blob = bytearray()
     # Header format: magic, cp, windows, pool, dir, pages, extra, count, is_32bit_pool, defchar
-    blob.extend(struct.pack('<4sIIIIIIIII', magic, cp_num, off_windows, off_pool, off_dir, off_pages, off_extra, extra_count, is_32bit_pool, defchar))
+    # 'CPB2' appends the expansion section location after those ten fields.
+    if expansions:
+        blob.extend(struct.pack('<4s' + 'I' * 11, magic, cp_num, off_windows, off_pool, off_dir,
+                                off_pages, off_extra, extra_count, is_32bit_pool, defchar,
+                                off_expansions, len(expansions)))
+    else:
+        blob.extend(struct.pack('<4s' + 'I' * 9, magic, cp_num, off_windows, off_pool, off_dir,
+                                off_pages, off_extra, extra_count, is_32bit_pool, defchar))
     
     # Payload sections
     for val in sbcs_table: blob.extend(struct.pack('<H', val))
@@ -191,7 +219,11 @@ def build_blob(csv_path, cp_num, style, defchar):
     else:
         sorted_ext_b = sorted(ext_b_mappings.items(), key=lambda x: x[0])
         for uni, dbcs in sorted_ext_b:
-            blob.extend(struct.pack('<IH', uni, dbcs))
+            blob.extend(struct.pack('<IHH', uni, dbcs, 0))
+
+    # 'CPB2' expansion entries: 2-byte MB -> two BMP codepoints.
+    for mb, cps in sorted(expansions.items()):
+        blob.extend(struct.pack('<HHHH', (mb[0] << 8) | mb[1], cps[0], cps[1], 0))
 
     return blob
 

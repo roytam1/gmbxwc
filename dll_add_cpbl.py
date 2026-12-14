@@ -33,7 +33,7 @@ import lz0_enc
 RES_BASE = 1000
 DLL_C = "gmbxwc_dll.c"
 RC_FILE = "gmbxwc.rc"
-KNOWN_MAGICS = (b"CPBL", b"GB18", b"C219")
+KNOWN_MAGICS = (b"CPBL", b"CPB2", b"GB18", b"C219")
 
 
 def fail(msg):
@@ -59,6 +59,8 @@ def read_header(dat_path):
             fail("%s: cannot unpack packed blob: %s" % (dat_path, exc))
     if len(raw) < 40:
         fail("%s: decoded file smaller than 40-byte CodePageHeader" % dat_path)
+    if raw[:4] == b"CPB2" and len(raw) < 48:
+        fail("%s: CPB2 file smaller than 48-byte header" % dat_path)
     magic, code_page = struct.unpack("<4sI", raw[:8])
     if magic not in KNOWN_MAGICS:
         fail("%s: unknown magic %r (expected CPBL/GB18/C219)" % (dat_path, magic))

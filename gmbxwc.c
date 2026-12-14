@@ -114,6 +114,8 @@ CodePageContext* InitCodePageConverter(const unsigned char* blob_data) {
     ctx->dbcs_lead_table = 0;
     ctx->sbcs_table = 0;
     ctx->dbcs_first_byte_table = 0;
+    ctx->expansions = 0;
+    ctx->expansion_count = 0;
 
     /* Route 1: GB18030 Engine Configuration */
     if (h->magic == 0x38314247) { /* 'GB18' */
@@ -131,10 +133,19 @@ CodePageContext* InitCodePageConverter(const unsigned char* blob_data) {
         ctx->dbcs_first_byte_table = (const unsigned short*)(blob_data + sizeof(CodePageHeader) + 512);
         ctx->is_valid = 1;
     }
-    /* Route 3: Standard Stateless DBCS Configuration */
-    else if (h->magic == 0x4C425043) { /* 'CPBL' */
-        ctx->sbcs_table = (const unsigned short*)(blob_data + sizeof(CodePageHeader));
-        ctx->dbcs_lead_table = (const unsigned short*)(blob_data + sizeof(CodePageHeader) + 512);
+    /* Route 3: Standard Stateless DBCS Configuration ('CPBL' or 'CPB2') */
+    else if (h->magic == 0x4C425043 || h->magic == GMBXWC_CPB2_MAGIC) {
+        unsigned long header_size = sizeof(CodePageHeader);
+        if (h->magic == GMBXWC_CPB2_MAGIC) {
+            const CodePageHeaderV2* h2 = (const CodePageHeaderV2*)blob_data;
+            header_size = sizeof(CodePageHeaderV2);
+            if (h2->expansion_count != 0 && h2->off_expansions >= header_size) {
+                ctx->expansions = (const CodePageExpansion*)(blob_data + h2->off_expansions);
+                ctx->expansion_count = h2->expansion_count;
+            }
+        }
+        ctx->sbcs_table = (const unsigned short*)(blob_data + header_size);
+        ctx->dbcs_lead_table = (const unsigned short*)(blob_data + header_size + 512);
         if (h->off_extra != 0) {
             ctx->ext_b_table = (const ExtBMapping*)(blob_data + h->off_extra);
             ctx->ext_b_count = h->extra_count;
@@ -169,6 +180,9 @@ unsigned long CodePage_MB2WC(const CodePageContext* ctx, const unsigned char* sr
     while (src < src_end) {
         unsigned char b1 = *src++;
         unsigned long cp_val = 0;
+        int expansion_hit = 0;
+        unsigned short exp_cp1 = 0;
+        unsigned short exp_cp2 = 0;
 
         /* GB18030 Stream Processing Path */
         if (ctx->is_gb18030) {
@@ -327,20 +341,34 @@ unsigned long CodePage_MB2WC(const CodePageContext* ctx, const unsigned char* sr
                         if (lpbUnmapped) *lpbUnmapped = TRUE;
                     } else {
                         unsigned char b2_real = *src++;
-                        if (b2_real >= w.min_trail && b2_real <= w.max_trail) {
-                            if (ctx->is_32bit_pool) {
-                                cp_val = ctx->pool32[w.pool_offset + (b2_real - w.min_trail)];
-                            } else {
-                                cp_val = ctx->pool16[w.pool_offset + (b2_real - w.min_trail)];
+                        if (ctx->expansion_count != 0) {
+                            unsigned short key = (unsigned short)(((unsigned short)b1 << 8) | b2_real);
+                            unsigned long ei;
+                            for (ei = 0; ei < ctx->expansion_count; ei++) {
+                                if (ctx->expansions[ei].mb_val == key) {
+                                    exp_cp1 = ctx->expansions[ei].cp1;
+                                    exp_cp2 = ctx->expansions[ei].cp2;
+                                    expansion_hit = 1;
+                                    break;
+                                }
                             }
+                        }
+                        if (!expansion_hit) {
+                            if (b2_real >= w.min_trail && b2_real <= w.max_trail) {
+                                if (ctx->is_32bit_pool) {
+                                    cp_val = ctx->pool32[w.pool_offset + (b2_real - w.min_trail)];
+                                } else {
+                                    cp_val = ctx->pool16[w.pool_offset + (b2_real - w.min_trail)];
+                                }
 
-                            if (cp_val == 0 || cp_val == 0xFFFD) {
+                                if (cp_val == 0 || cp_val == 0xFFFD) {
+                                    cp_val = 0xFFFD;
+                                    if (lpbUnmapped) *lpbUnmapped = TRUE;
+                                }
+                            } else {
                                 cp_val = 0xFFFD;
                                 if (lpbUnmapped) *lpbUnmapped = TRUE;
                             }
-                        } else {
-                            cp_val = 0xFFFD;
-                            if (lpbUnmapped) *lpbUnmapped = TRUE;
                         }
                     }
                 }
@@ -348,7 +376,13 @@ unsigned long CodePage_MB2WC(const CodePageContext* ctx, const unsigned char* sr
         }
 
         /* Write value to destination buffer */
-        if (cp_val > 0xFFFF) {
+        if (expansion_hit) {
+            if (dest) {
+                if (written + 2 > dest_max) break;
+                dest[written++] = (wchar_t)exp_cp1;
+                dest[written++] = (wchar_t)exp_cp2;
+            } else { written += 2; }
+        } else if (cp_val > 0xFFFF) {
             if (dest) {
                 if (written + 2 > dest_max) break;
                 cp_val -= 0x10000;
@@ -379,6 +413,7 @@ unsigned long CodePage_WC2MB(const CodePageContext* ctx, const wchar_t* src, uns
     while (src < src_end) {
         wchar_t wc = *src++;
         unsigned long cp_val = 0;
+        int expansion_hit = 0;
 
         /* Resolve UTF-16 Surrogate Pairs to a flat 32-bit Unicode Codepoint */
         if (wc >= 0xD800 && wc <= 0xDBFF) {
@@ -393,6 +428,27 @@ unsigned long CodePage_WC2MB(const CodePageContext* ctx, const wchar_t* src, uns
         } else {
             cp_val = wc;
         }
+
+        /* 'CPB2' 1 MB -> 2 codepoint mappings: match cp1 + a following cp2 */
+        if (ctx->expansion_count != 0 && cp_val <= 0xFFFF && src < src_end) {
+            unsigned short next = (unsigned short)(*src);
+            unsigned long ei;
+            for (ei = 0; ei < ctx->expansion_count; ei++) {
+                if ((unsigned long)ctx->expansions[ei].cp1 == cp_val
+                    && (unsigned long)ctx->expansions[ei].cp2 == (unsigned long)next) {
+                    unsigned short mb = ctx->expansions[ei].mb_val;
+                    if (dest) {
+                        if (written + 2 > dest_max) break;
+                        dest[written++] = (unsigned char)(mb >> 8);
+                        dest[written++] = (unsigned char)(mb & 0xFF);
+                    } else { written += 2; }
+                    src++; /* consume the second codepoint */
+                    expansion_hit = 1;
+                    break;
+                }
+            }
+        }
+        if (expansion_hit) continue;
 
         /* GB18030 Encoding Logic Injection Path */
         if (ctx->is_gb18030) {
