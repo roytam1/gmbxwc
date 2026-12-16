@@ -20,7 +20,7 @@
 
 #include <stddef.h>
 /* Local patch: pre-VS2010 MSVC has no <stdint.h>. */
-#if defined(_MSC_VER) && _MSC_VER < 1600
+#if defined(_MSC_VER) && _MSC_VER < 1600 || defined(OLDSDK)
 typedef __int64 int64_t;
 typedef unsigned __int64 uint64_t;
 #ifndef INT64_MAX
